@@ -10,7 +10,8 @@ const { extractAudioAndCompress } = require("./utils");
 const OpenAI = require("openai");
 
 const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+  apiKey: process.env.GROQ_API_KEY,
+  baseURL: "https://api.groq.com/openai/v1",
 });
 
 const s3 = new S3Client({
@@ -47,6 +48,8 @@ app.post("/upload", upload.single("video"), async (req, res) => {
   }
   const fileName = req.file.originalname;
   const { userId } = req.body;
+  const folderPrefix = process.env.AWS_S3_FOLDER_PREFIX || "videos";
+  const Key = `${folderPrefix}/${fileName}`;
   console.log("🟢 File uploaded:", req);
 
   const audioPath = await extractAudioAndCompress(fileName);
@@ -56,7 +59,7 @@ app.post("/upload", upload.single("video"), async (req, res) => {
   fs.readFile("temp_video/" + fileName, async (err, file) => {
     const processing = await axios.post(
       `${process.env.NEXT_API_HOST}/recording/${userId}/processing`,
-      { fileName }
+      { fileName: Key }
     );
 
     if (processing.data.status !== 200)
@@ -64,7 +67,6 @@ app.post("/upload", upload.single("video"), async (req, res) => {
         "🔴 Error: Something went wrong with creating the processing file"
       );
 
-    const Key = fileName;
     const Bucket = process.env.AWS_BUCKET_NAME;
     const ContentType = "video/webm";
 
@@ -87,13 +89,13 @@ app.post("/upload", upload.single("video"), async (req, res) => {
             if (stat.size < 25000000) {
               const transcription = await openai.audio.transcriptions.create({
                 file: fs.createReadStream(audioPath),
-                model: "whisper-1",
+                model: "whisper-large-v3-turbo",
                 response_format: "text",
               });
 
               if (transcription) {
                 const completion = await openai.chat.completions.create({
-                  model: "gpt-3.5-turbo",
+                  model: "openai/gpt-oss-20b",
                   response_format: { type: "json_object" },
                   temperature: 0.7,
                   messages: [
@@ -108,7 +110,7 @@ app.post("/upload", upload.single("video"), async (req, res) => {
                 const titleAndSummaryGenerated = await axios.post(
                   `${process.env.NEXT_API_HOST}/recording/${userId}/transcribe`,
                   {
-                    fileName,
+                    fileName: Key,
                     content: completion.choices[0].message.content,
                     transcription: transcription,
                   }
@@ -127,7 +129,7 @@ app.post("/upload", upload.single("video"), async (req, res) => {
 
       const stopProcessing = await axios.post(
         `${process.env.NEXT_API_HOST}/recording/${userId}/complete`,
-        { fileName }
+        { fileName: Key }
       );
 
       if (stopProcessing.data.status !== 200) {
